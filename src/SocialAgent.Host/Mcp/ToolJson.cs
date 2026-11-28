@@ -23,8 +23,10 @@ internal static class ToolJson
 
     /// <summary>
     /// A tool result: one text block holding a summary line and the compact JSON, and the same
-    /// object as <c>structuredContent</c>. The JSON is in the text too because some clients (such
-    /// as RockBot's bridge) pass only the text block to the model.
+    /// object as <c>structuredContent</c>. The JSON is in the text too, as the MCP spec recommends
+    /// for backwards compatibility, because some clients pass only the text block to the model.
+    /// Clients that read <c>structuredContent</c> can recognise this shape and show the JSON once
+    /// (RockBot's bridge does, since MarimerLLC/rockbot#870).
     /// </summary>
     public static CallToolResult Result<T>(string summary, T value) where T : notnull => new()
     {
