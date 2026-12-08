@@ -20,6 +20,12 @@ public readonly record struct PostUpsertResult(int Inserted, IReadOnlyList<Socia
     public IReadOnlyList<SocialPost> EngagementChanged { get => field ?? []; init; } = EngagementChanged;
 }
 
+/// <summary>
+/// A place in the order notifications were stored: <see cref="SocialNotification.StoredAt"/>, ties
+/// broken by <see cref="SocialNotification.Id"/>. MCP event cursors encode one.
+/// </summary>
+public readonly record struct NotificationPosition(DateTimeOffset StoredAt, string Id);
+
 /// <summary>What <see cref="ISocialDataRepository.UpsertNotificationsAsync"/> changed.</summary>
 /// <param name="Inserted">The notifications that were new, as stored.</param>
 /// <param name="ReadStateChanged">How many stored notifications changed between read and unread.</param>
@@ -56,6 +62,24 @@ public interface ISocialDataRepository
     /// </summary>
     Task<IReadOnlyList<SocialNotification>> GetNotificationsAsync(string? providerId = null, string? type = null, DateTimeOffset? since = null, int? limit = null, IReadOnlyCollection<string>? types = null, CancellationToken ct = default);
     Task<IReadOnlyList<SocialNotification>> GetUnreadNotificationsAsync(string? providerId = null, CancellationToken ct = default);
+
+    /// <summary>The position of the most recently stored notification, or null when there are none.</summary>
+    Task<NotificationPosition?> GetLatestNotificationPositionAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// Notifications of <paramref name="types"/> stored after <paramref name="after"/>, oldest first
+    /// in stored order, at most <paramref name="limit"/>. Backfill is left out.
+    /// </summary>
+    Task<IReadOnlyList<SocialNotification>> GetNotificationsStoredAfterAsync(
+        NotificationPosition after, IReadOnlyCollection<string> types, string? providerId, int limit,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Whether any notification <see cref="GetNotificationsStoredAfterAsync"/> would return was
+    /// stored before <paramref name="before"/>: a cursor moved up to there would skip it.
+    /// </summary>
+    Task<bool> AnyNotificationsStoredBeforeAsync(NotificationPosition after, DateTimeOffset before,
+        IReadOnlyCollection<string> types, string? providerId, CancellationToken ct = default);
 
     /// <summary>The <paramref name="limit"/> newest unread notifications.</summary>
     Task<IReadOnlyList<SocialNotification>> GetUnreadNotificationsAsync(string? providerId, int limit, CancellationToken ct = default);

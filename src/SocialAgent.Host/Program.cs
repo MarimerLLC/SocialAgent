@@ -3,6 +3,9 @@ using A2A;
 using A2A.AspNetCore;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
+using ModelContextProtocol.Server;
 using ModelContextProtocol.Extensions.Apps;
 using Serilog;
 using SocialAgent.Analytics;
@@ -10,6 +13,8 @@ using SocialAgent.Data;
 using SocialAgent.Host;
 using SocialAgent.Host.Auth;
 using SocialAgent.Host.Mcp;
+using SocialAgent.Host.Mcp.Events;
+using SocialAgent.Host.Mcp.Events.Webhooks;
 using SocialAgent.Host.Routing;
 using SocialAgent.Host.Services;
 using SocialAgent.Host.Telemetry;
@@ -42,6 +47,29 @@ builder.AddA2AServer(SocialAgentStubAgent.AgentName);
 // MCP front end at /mcp: the same queries as the A2A skills, plus resources and push updates.
 builder.Services.Configure<SubscriptionOptions>(builder.Configuration.GetSection(SubscriptionOptions.SectionName));
 builder.Services.AddSingleton<ListenStreams>();
+// MCP Events extension (SEP-3415): social.mention and social.reply by poll, push or webhook.
+builder.Services.Configure<EventsOptions>(builder.Configuration.GetSection(EventsOptions.SectionName));
+builder.Services.TryAddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<SocialEventSource>();
+builder.Services.AddSingleton<WebhookSender>();
+builder.Services.AddSingleton<WebhookSubscriptions>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<WebhookSubscriptions>());
+builder.Services.AddSingleton<SocialEvents>();
+builder.Services.AddOptions<McpServerOptions>().Configure<SocialEvents>((options, events) => events.Register(options));
+builder.Services.AddHttpClient(WebhookSender.HttpClientName)
+    // The default HttpClient logging writes the full URL, and a callback URL can carry a
+    // capability token in its path. WebhookSender logs the host only.
+    .RemoveAllLoggers()
+    .ConfigurePrimaryHttpMessageHandler(sp => new SocketsHttpHandler
+    {
+        // A redirect could lead anywhere; the guard checks the address actually dialled.
+        AllowAutoRedirect = false,
+        // Through a proxy the guard would check the proxy's address, not the callback's.
+        UseProxy = false,
+        ConnectCallback = CallbackAddressGuard.ConnectCallback(
+            sp.GetRequiredService<IOptions<EventsOptions>>().Value.Webhooks.AllowPrivateNetworks),
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+    });
 builder.Services
     .AddMcpServer(SocialAgentMcpOptions.Configure)
     // Stateless: no tool needs session state. The one question a tool can ask (an unreadable

@@ -98,6 +98,9 @@ public class SocialDataRepository(SocialAgentDbContext db) : ISocialDataReposito
 
         var inserted = new List<SocialNotification>();
         var readStateChanged = 0;
+        // One time for the whole batch; ties are broken by Id when events are read in order.
+        // Assigned lazily, only when something is new.
+        DateTimeOffset? storedAt = null;
         foreach (var notification in incoming)
         {
             if (existing.TryGetValue((notification.ProviderId, notification.PlatformNotificationId), out var match))
@@ -112,6 +115,7 @@ public class SocialDataRepository(SocialAgentDbContext db) : ISocialDataReposito
             }
             else
             {
+                notification.StoredAt = storedAt ??= await NextStoredAtAsync(ct);
                 db.Notifications.Add(notification);
                 existing[(notification.ProviderId, notification.PlatformNotificationId)] = notification;
                 inserted.Add(notification);
@@ -119,6 +123,56 @@ public class SocialDataRepository(SocialAgentDbContext db) : ISocialDataReposito
         }
         await db.SaveChangesAsync(ct);
         return new NotificationUpsertResult(inserted, readStateChanged);
+    }
+
+    /// <summary>
+    /// Now, or just after the newest stored row if the clock has stepped back since: event cursors
+    /// rely on <see cref="SocialNotification.StoredAt"/> only moving forward. The polling loop is
+    /// the only writer, so reading the newest value first is enough.
+    /// </summary>
+    private async Task<DateTimeOffset> NextStoredAtAsync(CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var latest = await GetLatestNotificationPositionAsync(ct);
+        // One microsecond, the finest step PostgreSQL keeps.
+        return latest is { } l && l.StoredAt >= now ? l.StoredAt.AddTicks(10) : now;
+    }
+
+    /// <summary>
+    /// The event query: non-backfill notifications of <paramref name="types"/> stored after
+    /// <paramref name="after"/>, in stored order. Public so its SQL can be checked per provider.
+    /// </summary>
+    public static IQueryable<SocialNotification> StoredAfterQuery(IQueryable<SocialNotification> source,
+        NotificationPosition after, IReadOnlyCollection<string> types, string? providerId)
+    {
+        var storedAt = after.StoredAt;
+        var id = after.Id;
+        var typeList = types.ToList();
+        var query = source
+            .Where(n => n.StoredAt > storedAt || (n.StoredAt == storedAt && string.Compare(n.Id, id) > 0))
+            .Where(n => !n.IsBackfill && typeList.Contains(n.Type));
+        if (providerId is not null) query = query.Where(n => n.ProviderId == providerId);
+        return query.OrderBy(n => n.StoredAt).ThenBy(n => n.Id);
+    }
+
+    public async Task<bool> AnyNotificationsStoredBeforeAsync(NotificationPosition after, DateTimeOffset before,
+        IReadOnlyCollection<string> types, string? providerId, CancellationToken ct = default) =>
+        await StoredAfterQuery(db.Notifications, after, types, providerId).AnyAsync(n => n.StoredAt < before, ct);
+
+    public async Task<NotificationPosition?> GetLatestNotificationPositionAsync(CancellationToken ct = default)
+    {
+        var latest = await db.Notifications
+            .OrderByDescending(n => n.StoredAt).ThenByDescending(n => n.Id)
+            .Select(n => new { n.StoredAt, n.Id })
+            .FirstOrDefaultAsync(ct);
+        return latest is null ? null : new NotificationPosition(latest.StoredAt, latest.Id);
+    }
+
+    public async Task<IReadOnlyList<SocialNotification>> GetNotificationsStoredAfterAsync(
+        NotificationPosition after, IReadOnlyCollection<string> types, string? providerId, int limit,
+        CancellationToken ct = default)
+    {
+        return await StoredAfterQuery(db.Notifications.AsNoTracking(), after, types, providerId).Take(limit).ToListAsync(ct);
     }
 
     public async Task<IReadOnlyList<SocialNotification>> GetNotificationsAsync(

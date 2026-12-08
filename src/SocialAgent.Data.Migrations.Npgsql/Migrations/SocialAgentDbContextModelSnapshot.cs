@@ -76,6 +76,9 @@ namespace SocialAgent.Data.Migrations.Npgsql.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<bool>("IsBackfill")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("IsRead")
                         .HasColumnType("boolean");
 
@@ -89,6 +92,9 @@ namespace SocialAgent.Data.Migrations.Npgsql.Migrations
 
                     b.Property<string>("RelatedPostId")
                         .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("StoredAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Type")
                         .IsRequired()
@@ -105,6 +111,8 @@ namespace SocialAgent.Data.Migrations.Npgsql.Migrations
 
                     b.HasIndex("ProviderId", "PlatformNotificationId")
                         .IsUnique();
+
+                    b.HasIndex("StoredAt", "Id");
 
                     b.ToTable("Notifications");
                 });

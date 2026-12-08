@@ -104,6 +104,50 @@ updates arrive no faster than `SocialAgent:PollingIntervalMinutes`. Each stream 
 `SocialAgent:Mcp:Subscriptions:StreamMinutes` (default 25) and the client reconnects. The change
 feed is in-process, so the deployment must stay at **one replica**.
 
+**Events** ([SEP-3415](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/seps/3415-events-extension.md),
+extension `io.modelcontextprotocol/events`). Where a watch says "the list changed", an event is one
+new item:
+
+| Event | Fires when | Arguments |
+|---|---|---|
+| `social.mention` | Someone @-mentions you | `providerId?` |
+| `social.reply` | Someone replies to one of your posts | `providerId?` |
+
+Each event's `data` is `{notificationId, providerId, from, text, url, relatedPostId, createdAt}`,
+and its `eventId` is the notification id, so a redelivery keeps it. Mastodon reports replies as
+mentions; SocialAgent counts a mention that answers one of your own posts as a reply.
+
+All three delivery modes are offered: `events/poll`, `events/stream` (push on the request's own
+stream, with heartbeats) and **webhooks** (`events/subscribe` / `events/unsubscribe`). Cursors are
+durable (they point into the stored notifications), so a client that resubscribes or polls with
+its last cursor after a restart gets what it missed, back as far as
+`SocialAgent:Mcp:Events:MaxReplayDays` (default 7). A provider's first poll (the backlog already
+on the platform) is never sent as events; anything found after that is, however old.
+`events/*` requests must carry the `Mcp-Name` header (the event name), as the spec requires.
+**Client implementers:** [docs/mcp-events.md](docs/mcp-events.md) has the request and response
+shapes, signature checking, retry and refresh rules, and error codes.
+
+Webhooks follow the spec's security rules:
+
+- The caller must be authenticated (`X-Api-Key`); subscriptions are keyed by caller, URL, event
+  and arguments, and live in memory with a finite TTL (default 60 minutes, at most 24 hours), so
+  clients refresh before `refreshBefore`, and after a SocialAgent restart, with their cursor.
+- The callback URL must be `https://` and resolve to a public address, checked on every
+  connection; redirects aren't followed. Before the first delivery to a URL, SocialAgent POSTs a
+  signed `{"type":"verification","challenge":...}` and the endpoint must answer 2xx with
+  `{"challenge":...}` echoed back. URLs under `Webhooks:TrustedCallbackPrefixes` skip it.
+- Every POST is signed the Standard Webhooks way with the client's `whsec_` secret (`webhook-id`,
+  `webhook-timestamp`, `webhook-signature`) and carries `X-MCP-Subscription-Id`. Events are
+  delivered one at a time per subscription; a failure is retried after 10s, 60s and 300s with the
+  same `webhook-id` (410 and 413 skip that event). If the endpoint can't be reached at all, the
+  event is held and the subscription suspended until a refresh (or a probe every 15 minutes), so
+  a gateway outage loses nothing. The `cursor` in each body is safe to resume from.
+- Callback URLs are never logged or traced, and `HTTPS_PROXY` is ignored for webhooks.
+
+For local testing only, `SocialAgent:Mcp:Events:Webhooks:AllowInsecureHttp` and
+`AllowPrivateNetworks` lift the HTTPS and public-address rules (for example, an in-cluster
+receiver); `AllowAnonymous` lets an unauthenticated caller subscribe in Development.
+
 ### Configuration
 
 Outside the `Development` environment, `Authentication:ApiKey` is required — the agent refuses to

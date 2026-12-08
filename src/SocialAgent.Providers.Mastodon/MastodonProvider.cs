@@ -137,6 +137,17 @@ public class MastodonProvider(
             logger.LogWarning(ex, "Failed to fetch Mastodon notification markers, all will be marked unread");
         }
 
+        // Mastodon reports a reply as a mention; a mention whose status answers one of yours is a reply.
+        string? ownAccountId = null;
+        try
+        {
+            ownAccountId = (await GetAccountAsync(ct)).Id;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Failed to resolve the Mastodon account, replies will be reported as mentions");
+        }
+
         var notifications = new List<SocialNotification>();
         string? maxId = null;
 
@@ -162,7 +173,7 @@ public class MastodonProvider(
                     reachedCutoff = true;
                     continue;
                 }
-                notifications.Add(MapToSocialNotification(notification, lastReadId));
+                notifications.Add(MapToSocialNotification(notification, lastReadId, ownAccountId));
             }
 
             if (since is null || reachedCutoff || batch.Count < PageSize)
@@ -240,7 +251,7 @@ public class MastodonProvider(
         };
     }
 
-    private SocialNotification MapToSocialNotification(MastodonNotification notification, string? lastReadId)
+    private SocialNotification MapToSocialNotification(MastodonNotification notification, string? lastReadId, string? ownAccountId)
     {
         // Mastodon IDs are numeric strings — notification is read if its ID <= lastReadId
         var isRead = lastReadId is not null
@@ -253,7 +264,10 @@ public class MastodonProvider(
             Id = $"mastodon:{notification.Id}",
             ProviderId = ProviderId,
             PlatformNotificationId = notification.Id,
-            Type = MapNotificationType(notification.Type),
+            Type = notification.Type == "mention" && ownAccountId is not null
+                && notification.Status?.InReplyToAccountId == ownAccountId
+                    ? NotificationTypes.Reply
+                    : MapNotificationType(notification.Type),
             FromHandle = notification.Account?.Acct ?? "unknown",
             CreatedAt = notification.CreatedAt,
             RelatedPostId = notification.Status?.Id is not null ? $"mastodon:{notification.Status.Id}" : null,

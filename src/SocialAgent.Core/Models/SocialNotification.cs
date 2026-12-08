@@ -18,6 +18,19 @@ public class SocialNotification
     public string? Url { get; set; }
 
     public bool IsRead { get; set; }
+
+    /// <summary>
+    /// When SocialAgent first stored the notification, set by the repository on insert. Unlike
+    /// <see cref="CreatedAt"/> (the platform's time), it only moves forward, so MCP event cursors
+    /// order on it: a reply that is indexed late still comes after everything stored before it.
+    /// </summary>
+    public DateTimeOffset StoredAt { get; set; }
+
+    /// <summary>
+    /// Stored by a provider's first poll: history that was already there, not something that just
+    /// happened. Never sent as an MCP event. Set by the polling loop before the upsert.
+    /// </summary>
+    public bool IsBackfill { get; set; }
 }
 
 /// <summary>The normalized <see cref="SocialNotification.Type"/> values that callers group on.</summary>

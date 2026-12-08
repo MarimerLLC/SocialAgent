@@ -4,6 +4,28 @@ All notable changes to SocialAgent are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.7.0] - 2026-12-08
+
+### Added
+- **MCP Events extension** (SEP-3415, `io.modelcontextprotocol/events`): `social.mention` and
+  `social.reply`, each optionally for one `providerId`, fire once per new mention or reply. All
+  three delivery modes: `events/poll`, `events/stream` (push with heartbeats) and webhooks
+  (`events/subscribe` / `events/unsubscribe`) with Standard Webhooks signatures, a verification
+  challenge before the first delivery, HTTPS-only public callback addresses checked at connect
+  time, retries with a stable `webhook-id`, and `deliveryStatus` on refresh. An unreachable
+  endpoint suspends the subscription and holds the event until a refresh or a probe, so nothing is
+  lost. Cursors are durable, so a client that comes back with its cursor after a restart gets what
+  it missed (up to `SocialAgent:Mcp:Events:MaxReplayDays`, default 7). Client guide:
+  `docs/mcp-events.md`.
+- `SocialNotification.StoredAt` and `IsBackfill` (migration `AddNotificationEventFields`, both
+  dialects; existing rows take their `CreatedAt` and are marked backfill). `StoredAt` is when
+  SocialAgent stored the row, never moving backwards; event cursors follow it. `IsBackfill` marks
+  what a provider's first poll stored, which is never sent as an event.
+
+### Changed
+- Mastodon: a mention whose status replies to one of your own posts is stored as a `reply`, as
+  Bluesky and Threads already report them. "Mentions" everywhere still includes replies.
+
 ## [1.6.0] - 2026-11-26
 
 ### Added

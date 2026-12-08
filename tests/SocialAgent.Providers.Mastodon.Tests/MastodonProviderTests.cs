@@ -75,6 +75,45 @@ public class MastodonProviderTests
     }
 
     [TestMethod]
+    public async Task GetNotifications_AMentionAnsweringYourPostIsAReply()
+    {
+        const string notificationsJson = """
+            [{"id":"9","type":"mention","created_at":"2026-11-25T10:00:00Z","account":{"id":"1","acct":"alice@x.test"},
+              "status":{"id":"77","content":"<p>@me agreed</p>","in_reply_to_id":"5","in_reply_to_account_id":"12345","created_at":"2026-11-25T10:00:00Z"}},
+             {"id":"8","type":"mention","created_at":"2026-11-25T09:00:00Z","account":{"id":"2","acct":"bob@x.test"},
+              "status":{"id":"76","content":"<p>@me @carol hi</p>","in_reply_to_id":"4","in_reply_to_account_id":"999","created_at":"2026-11-25T09:00:00Z"}}]
+            """;
+        var handler = new StubHttpMessageHandler((request, _) =>
+            request.RequestUri!.AbsolutePath.Contains("verify_credentials") ? StubHttpMessageHandler.Json(HttpStatusCode.OK, AccountJson)
+            : request.RequestUri!.AbsolutePath.Contains("markers") ? StubHttpMessageHandler.Json(HttpStatusCode.OK, "{}")
+            : StubHttpMessageHandler.Json(HttpStatusCode.OK, notificationsJson));
+        var provider = CreateProvider(handler);
+
+        var notifications = await provider.GetNotificationsAsync();
+
+        Assert.AreEqual("reply", notifications.Single(n => n.PlatformNotificationId == "9").Type);
+        Assert.AreEqual("mention", notifications.Single(n => n.PlatformNotificationId == "8").Type, "a reply to someone else that mentions you");
+    }
+
+    [TestMethod]
+    public async Task GetNotifications_WithoutTheAccount_RepliesStayMentions()
+    {
+        const string notificationsJson = """
+            [{"id":"9","type":"mention","created_at":"2026-11-25T10:00:00Z","account":{"id":"1","acct":"alice@x.test"},
+              "status":{"id":"77","content":"<p>@me agreed</p>","in_reply_to_account_id":"12345","created_at":"2026-11-25T10:00:00Z"}}]
+            """;
+        var handler = new StubHttpMessageHandler((request, _) =>
+            request.RequestUri!.AbsolutePath.Contains("verify_credentials") ? StubHttpMessageHandler.Json(HttpStatusCode.InternalServerError, "{}")
+            : request.RequestUri!.AbsolutePath.Contains("markers") ? StubHttpMessageHandler.Json(HttpStatusCode.OK, "{}")
+            : StubHttpMessageHandler.Json(HttpStatusCode.OK, notificationsJson));
+        var provider = CreateProvider(handler);
+
+        var notifications = await provider.GetNotificationsAsync();
+
+        Assert.AreEqual("mention", notifications.Single().Type, "still stored, as a mention, when the account can't be read");
+    }
+
+    [TestMethod]
     public async Task GetNotifications_CarryTheStatusUrl()
     {
         const string notificationsJson = """

@@ -2,7 +2,7 @@
   <PropertyGroup>
     <RootNamespace>SocialAgent.Host</RootNamespace>
     <UserSecretsId>socialagent-host-001</UserSecretsId>
-    <Version>1.6.0</Version>
+    <Version>1.7.0</Version>
     <!-- MCPEXP003: the MCP Apps extension (the mentions card) is marked experimental in SDK 2.2.0. -->
     <NoWarn>$(NoWarn);MCPEXP003</NoWarn>
   </PropertyGroup>

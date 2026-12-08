@@ -128,6 +128,11 @@ internal class SocialMediaPollingService(
         var notifications = await provider.GetNotificationsAsync(since, ct);
         if (notifications.Count > 0)
         {
+            // A provider's first poll stores what was already there: history, not MCP events.
+            foreach (var notification in notifications)
+            {
+                notification.IsBackfill = pollState is null;
+            }
             var stored = await repository.UpsertNotificationsAsync(notifications, ct);
             if (stored.InsertedCount > 0)
             {
