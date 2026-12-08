@@ -42,6 +42,9 @@ internal sealed class SocialAgentApp : WebApplicationFactory<Program>
 
     public FakeProvider Mastodon { get; } = new("mastodon", "Mastodon");
 
+    /// <summary>What the host logged.</summary>
+    public LogCapture Logs { get; } = new();
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment(_environment);
@@ -59,6 +62,7 @@ internal sealed class SocialAgentApp : WebApplicationFactory<Program>
             services.RemoveAll<ISocialMediaProvider>();
             services.AddSingleton<ISocialMediaProvider>(Bluesky);
             services.AddSingleton<ISocialMediaProvider>(Mastodon);
+            services.AddSingleton<Serilog.Core.ILogEventSink>(Logs);
 
             // The tests poll by hand; keep only the migrations at startup.
             foreach (var hosted in services.Where(d => d.ServiceType == typeof(IHostedService)

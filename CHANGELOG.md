@@ -4,6 +4,16 @@ All notable changes to SocialAgent are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.7.1] - 2026-12-08
+
+### Fixed
+- A client hanging up is no longer logged as a failure. Ending an `events/stream` or
+  `subscriptions/listen` request by disconnecting (how RockBot reconnects) logged an `ERR ...
+  responded 500` request line and an MCP SDK warning with a stack trace. The request line now shows
+  the status already sent (200 for a stream, 499 if nothing was sent) at Information, and the SDK's
+  warning about a request cancelled by its caller is dropped. Cancellations caused by a timeout are
+  still logged.
+
 ## [1.7.0] - 2026-12-08
 
 ### Added

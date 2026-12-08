@@ -26,9 +26,11 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Configuration.AddUserSecrets<Program>(optional: true);
 
-// Serilog
-builder.Host.UseSerilog((context, configuration) => configuration
-    .ReadFrom.Configuration(context.Configuration));
+// Serilog. Sinks registered as services (the tests' log capture) join the configured ones.
+builder.Host.UseSerilog((context, services, configuration) => configuration
+    .ReadFrom.Configuration(context.Configuration)
+    .ReadFrom.Services(services)
+    .Filter.ByExcluding(ClientDisconnects.IsCancelledMcpRequest));
 
 // Register the stub AIAgent and the custom A2A handler under the same agent name.
 // The framework's AddA2AServer wires its A2AServer keyed by this name; because we register a
@@ -146,6 +148,8 @@ builder.Services.AddHealthChecks()
 var app = builder.Build();
 
 app.UseSerilogRequestLogging();
+// Inside request logging, so a client that hung up is the end of its request, not a 500.
+app.Use(ClientDisconnects.EndQuietlyAsync);
 
 app.UseAuthentication();
 app.UseAuthorization();
