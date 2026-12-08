@@ -70,6 +70,9 @@ namespace SocialAgent.Data.Migrations.Sqlite.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("IsBackfill")
+                        .HasColumnType("INTEGER");
+
                     b.Property<bool>("IsRead")
                         .HasColumnType("INTEGER");
 
@@ -83,6 +86,9 @@ namespace SocialAgent.Data.Migrations.Sqlite.Migrations
 
                     b.Property<string>("RelatedPostId")
                         .HasColumnType("TEXT");
+
+                    b.Property<long>("StoredAt")
+                        .HasColumnType("INTEGER");
 
                     b.Property<string>("Type")
                         .IsRequired()
@@ -99,6 +105,8 @@ namespace SocialAgent.Data.Migrations.Sqlite.Migrations
 
                     b.HasIndex("ProviderId", "PlatformNotificationId")
                         .IsUnique();
+
+                    b.HasIndex("StoredAt", "Id");
 
                     b.ToTable("Notifications");
                 });

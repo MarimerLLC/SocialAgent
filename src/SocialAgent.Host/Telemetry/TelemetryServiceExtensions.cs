@@ -1,3 +1,4 @@
+using SocialAgent.Host.Mcp.Events.Webhooks;
 using Npgsql;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
@@ -15,7 +16,9 @@ public static class TelemetryServiceExtensions
             .ConfigureResource(resource => resource.AddService(ServiceName))
             .WithTracing(tracing => tracing
                 .AddAspNetCoreInstrumentation()
-                .AddHttpClientInstrumentation()
+                // Webhook POSTs are left out: their URLs can carry capability tokens.
+                .AddHttpClientInstrumentation(options =>
+                    options.FilterHttpRequestMessage = request => !WebhookSender.IsWebhookRequest(request))
                 .AddSource("Npgsql")
                 .AddOtlpExporter())
             .WithMetrics(metrics => metrics

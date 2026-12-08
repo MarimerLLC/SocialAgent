@@ -41,6 +41,8 @@ public class SocialAgentDbContext(DbContextOptions<SocialAgentDbContext> options
             entity.HasIndex(e => new { e.ProviderId, e.PlatformNotificationId }).IsUnique();
             entity.HasIndex(e => e.CreatedAt);
             entity.HasIndex(e => e.Type);
+            // MCP event cursors read in (StoredAt, Id) order.
+            entity.HasIndex(e => new { e.StoredAt, e.Id });
         });
 
         modelBuilder.Entity<SocialProfile>(entity =>
