@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace SocialAgent.Core.Models;
 
 public class SocialNotification
@@ -24,12 +26,14 @@ public class SocialNotification
     /// <see cref="CreatedAt"/> (the platform's time), it only moves forward, so MCP event cursors
     /// order on it: a reply that is indexed late still comes after everything stored before it.
     /// </summary>
+    [JsonIgnore] // Bookkeeping for event cursors, not part of any response.
     public DateTimeOffset StoredAt { get; set; }
 
     /// <summary>
     /// Stored by a provider's first poll: history that was already there, not something that just
     /// happened. Never sent as an MCP event. Set by the polling loop before the upsert.
     /// </summary>
+    [JsonIgnore]
     public bool IsBackfill { get; set; }
 }
 

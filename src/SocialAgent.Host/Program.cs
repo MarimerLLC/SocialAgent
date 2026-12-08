@@ -70,6 +70,18 @@ builder.Services.AddHttpClient(WebhookSender.HttpClientName)
             sp.GetRequiredService<IOptions<EventsOptions>>().Value.Webhooks.AllowPrivateNetworks),
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
     });
+// Verification challenges: no connection reuse, so each one dials the addresses it was
+// rate limited against (WebhookSender.PinnedAddressesKey).
+builder.Services.AddHttpClient(WebhookSender.VerificationClientName)
+    .RemoveAllLoggers()
+    .ConfigurePrimaryHttpMessageHandler(sp => new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        UseProxy = false,
+        ConnectCallback = CallbackAddressGuard.ConnectCallback(
+            sp.GetRequiredService<IOptions<EventsOptions>>().Value.Webhooks.AllowPrivateNetworks),
+        PooledConnectionLifetime = TimeSpan.Zero,
+    });
 builder.Services
     .AddMcpServer(SocialAgentMcpOptions.Configure)
     // Stateless: no tool needs session state. The one question a tool can ask (an unreadable

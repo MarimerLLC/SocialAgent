@@ -185,6 +185,14 @@ public sealed class McpEventsTests
         var provider = await client.FailsAsync("events/poll", EventsClient.Poll(Mention, null, new JsonObject { ["providerId"] = "myspace" }));
         Assert.AreEqual(McpErrorCode.InvalidParams, provider.ErrorCode);
         StringAssert.Contains(provider.Message, "bluesky");
+
+        foreach (var blank in new[] { "", "   " })
+        {
+            var empty = await client.FailsAsync("events/poll", EventsClient.Poll(Mention, null, new JsonObject { ["providerId"] = blank }));
+            Assert.AreEqual(McpErrorCode.InvalidParams, empty.ErrorCode, "a blank providerId must not widen to every provider");
+        }
+        var star = await client.CallAsync("events/poll", EventsClient.Poll(Mention, null, new JsonObject { ["providerId"] = "*" }));
+        Assert.IsNotNull(star["cursor"]);
     }
 
     [TestMethod]
@@ -404,6 +412,59 @@ public sealed class McpEventsTests
         var after = await client.CallAsync("events/subscribe", EventsClient.Subscribe(Mention, receiver.Url));
         Assert.IsTrue(after["deliveryStatus"]!["active"]!.GetValue<bool>());
         Assert.IsNull(after["deliveryStatus"]!["lastError"]);
+    }
+
+    [TestMethod]
+    public async Task Transient_4xx_answers_hold_the_event_and_its_webhook_id_survives_the_suspension()
+    {
+        await using var receiver = await WebhookReceiver.StartAsync();
+        foreach (var status in new[] { 429, 503, 408, 503 })
+        {
+            receiver.Statuses.Enqueue(status);
+        }
+        await using var client = await _app.ConnectAsync(headers: WithKey);
+        await client.CallAsync("events/subscribe", EventsClient.Subscribe(Mention, receiver.Url));
+
+        _app.Bluesky.SetNotifications(_app.Bluesky.Notification("m1", "mention"));
+        await _app.PollAsync();
+        var first = await receiver.NextAsync();
+        for (var i = 0; i < 3; i++)
+        {
+            await receiver.NextAsync();
+        }
+        Assert.IsEmpty(await receiver.ReceiveForAsync(TimeSpan.FromMilliseconds(800)), "429 and 408 mean later: held, not skipped");
+
+        var refresh = await client.CallAsync("events/subscribe", EventsClient.Subscribe(Mention, receiver.Url));
+        Assert.IsFalse(refresh["deliveryStatus"]!["active"]!.GetValue<bool>());
+        var resumed = await receiver.NextAsync();
+
+        Assert.AreEqual("bluesky:m1", resumed.Json["eventId"]!.GetValue<string>());
+        Assert.AreEqual(first.Header("webhook-id"), resumed.Header("webhook-id"), "the receiver can drop it if it saw it before");
+    }
+
+    [TestMethod]
+    public async Task No_delivery_is_attempted_after_the_grant_runs_out()
+    {
+        await using var slowRetries = new SocialAgentApp(
+        [
+            .. TestSettings.Where(s => !s.Item1.Contains("RetryDelaysSeconds")),
+            ("SocialAgent:Mcp:Events:Webhooks:RetryDelaysSeconds:0", "5"),
+        ]);
+        await slowRetries.PollAsync();
+        await using var receiver = await WebhookReceiver.StartAsync();
+        receiver.Statuses.Enqueue(503);
+        await using var client = await slowRetries.ConnectAsync(headers: WithKey);
+        var shortLived = EventsClient.Subscribe(Mention, receiver.Url);
+        shortLived["ttlMs"] = 1500;
+        await client.CallAsync("events/subscribe", shortLived);
+
+        slowRetries.Bluesky.SetNotifications(slowRetries.Bluesky.Notification("m1", "mention"));
+        await slowRetries.PollAsync();
+        await receiver.NextAsync();
+
+        Assert.IsEmpty(await receiver.ReceiveForAsync(TimeSpan.FromSeconds(6)), "the retry would land after the grant expired");
+        var again = await client.CallAsync("events/subscribe", EventsClient.Subscribe(Mention, receiver.Url));
+        Assert.IsNull(again["deliveryStatus"], "the expired subscription is gone, so this is a new one, not a refresh");
     }
 
     [TestMethod]

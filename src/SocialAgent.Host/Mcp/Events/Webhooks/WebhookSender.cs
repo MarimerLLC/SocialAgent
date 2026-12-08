@@ -11,7 +11,10 @@ namespace SocialAgent.Host.Mcp.Events.Webhooks;
 /// <summary>The outcome of one POST to a callback URL.</summary>
 /// <param name="Category">On failure, the SEP-3415 category: never anything from the endpoint's response.</param>
 /// <param name="Permanent">410 or 413: retrying won't help.</param>
-internal sealed record WebhookAttempt(bool Success, string? Category, bool Permanent, string? Body = null);
+/// <param name="Rejected">
+/// The endpoint answered and refused: a 4xx other than 408 and 429 (which mean "later", like a 5xx).
+/// </param>
+internal sealed record WebhookAttempt(bool Success, string? Category, bool Permanent, string? Body = null, bool Rejected = false);
 
 /// <summary>Signs and POSTs webhook bodies: event deliveries and verification challenges.</summary>
 internal sealed class WebhookSender(IHttpClientFactory httpClients, IOptions<EventsOptions> options, TimeProvider time,
@@ -25,6 +28,15 @@ internal sealed class WebhookSender(IHttpClientFactory httpClients, IOptions<Eve
     /// </summary>
     public static readonly HttpRequestOptionsKey<bool> UntracedKey = new("SocialAgent.Webhook");
 
+    /// <summary>The HttpClient for verification challenges: no pooled connections, so each one dials the pinned addresses.</summary>
+    public const string VerificationClientName = "socialagent-webhook-verification";
+
+    /// <summary>
+    /// The addresses a request may connect to, already resolved, checked and rate limited, so a
+    /// second DNS answer can't send it somewhere else.
+    /// </summary>
+    public static readonly HttpRequestOptionsKey<IPAddress[]> PinnedAddressesKey = new("SocialAgent.Webhook.PinnedAddresses");
+
     public static bool IsWebhookRequest(HttpRequestMessage request) =>
         request.Options.TryGetValue(UntracedKey, out var marked) && marked;
 
@@ -37,7 +49,7 @@ internal sealed class WebhookSender(IHttpClientFactory httpClients, IOptions<Eve
     /// previous one; each gets its own signature.
     /// </summary>
     public async Task<WebhookAttempt> PostAsync(Uri url, string subscriptionId, string webhookId, byte[] body,
-        IReadOnlyList<byte[]> keys, CancellationToken ct, bool readBody = false)
+        IReadOnlyList<byte[]> keys, CancellationToken ct, bool readBody = false, IPAddress[]? pinned = null)
     {
         var timestamp = time.GetUtcNow().ToUnixTimeSeconds();
         using var request = new HttpRequestMessage(HttpMethod.Post, url)
@@ -46,6 +58,10 @@ internal sealed class WebhookSender(IHttpClientFactory httpClients, IOptions<Eve
         };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         request.Options.Set(UntracedKey, true);
+        if (pinned is not null)
+        {
+            request.Options.Set(PinnedAddressesKey, pinned);
+        }
         request.Headers.TryAddWithoutValidation("webhook-id", webhookId);
         request.Headers.TryAddWithoutValidation("webhook-timestamp", timestamp.ToString(System.Globalization.CultureInfo.InvariantCulture));
         request.Headers.TryAddWithoutValidation("webhook-signature",
@@ -56,7 +72,7 @@ internal sealed class WebhookSender(IHttpClientFactory httpClients, IOptions<Eve
         timeout.CancelAfter(TimeSpan.FromSeconds(_options.TimeoutSeconds));
         try
         {
-            var client = httpClients.CreateClient(HttpClientName);
+            var client = httpClients.CreateClient(pinned is null ? HttpClientName : VerificationClientName);
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             var status = (int)response.StatusCode;
             if (status is >= 200 and < 300)
@@ -70,7 +86,8 @@ internal sealed class WebhookSender(IHttpClientFactory httpClients, IOptions<Eve
                 logger.LogWarning("Webhook endpoint {Host} answered {Status} (a redirect, not followed); reported as http_4xx",
                     url.Host, status);
             }
-            return new WebhookAttempt(false, status >= 500 ? "http_5xx" : "http_4xx", permanent);
+            var rejected = status < 500 && response.StatusCode is not (HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests);
+            return new WebhookAttempt(false, status >= 500 ? "http_5xx" : "http_4xx", permanent, Rejected: rejected);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -91,11 +108,13 @@ internal sealed class WebhookSender(IHttpClientFactory httpClients, IOptions<Eve
     /// Sends the verification challenge, signed with <paramref name="key"/>. Null if the endpoint
     /// echoed it back; otherwise the failure category.
     /// </summary>
-    public async Task<string?> VerifyAsync(Uri url, string subscriptionId, byte[] key, CancellationToken ct)
+    /// <param name="addresses">The addresses the challenge was rate limited against; it connects only to these.</param>
+    public async Task<string?> VerifyAsync(Uri url, string subscriptionId, byte[] key, IPAddress[] addresses, CancellationToken ct)
     {
         var challenge = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         var body = Encoding.UTF8.GetBytes(new JsonObject { ["type"] = "verification", ["challenge"] = challenge }.ToJsonString());
-        var attempt = await PostAsync(url, subscriptionId, WebhookSignature.NewMessageId("verification"), body, [key], ct, readBody: true);
+        var attempt = await PostAsync(url, subscriptionId, WebhookSignature.NewMessageId("verification"), body, [key], ct,
+            readBody: true, pinned: addresses);
         if (!attempt.Success)
         {
             return attempt.Category;

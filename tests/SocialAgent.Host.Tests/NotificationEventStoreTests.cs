@@ -123,6 +123,21 @@ public abstract class NotificationEventStoreTests
     }
 
     [TestMethod]
+    public async Task Retention_keeps_an_old_post_stored_recently()
+    {
+        var old = Notification("old-post");
+        old.CreatedAt = DateTimeOffset.UtcNow.AddDays(-60);
+        await StoreAsync(old);
+        await using var db = CreateContext();
+        var repository = new SocialDataRepository(db);
+
+        Assert.AreEqual(0, await repository.PurgeOldNotificationsAsync(DateTimeOffset.UtcNow.AddDays(-30),
+            storedBefore: DateTimeOffset.UtcNow.AddDays(-30)));
+        Assert.AreEqual(1, await repository.PurgeOldNotificationsAsync(DateTimeOffset.UtcNow.AddDays(-30),
+            storedBefore: DateTimeOffset.UtcNow.AddMinutes(1)));
+    }
+
+    [TestMethod]
     public async Task Upgrading_keeps_existing_rows_as_backfill_stored_at_their_creation_time()
     {
         await ResetAsync();

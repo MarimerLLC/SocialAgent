@@ -50,7 +50,10 @@ public class DataRetentionService(
         var repository = scope.ServiceProvider.GetRequiredService<ISocialDataRepository>();
 
         var postsDeleted = await repository.PurgeOldPostsAsync(cutoff, ct);
-        var notificationsDeleted = await repository.PurgeOldNotificationsAsync(cutoff, ct);
+        // Never purge inside the MCP event replay window, even with a shorter retention.
+        var replayDays = configuration.GetValue("SocialAgent:Mcp:Events:MaxReplayDays", 7.0);
+        var storedCutoff = DateTimeOffset.UtcNow.AddDays(-Math.Max(retentionDays, replayDays));
+        var notificationsDeleted = await repository.PurgeOldNotificationsAsync(cutoff, ct, storedCutoff);
 
         if (postsDeleted > 0 || notificationsDeleted > 0)
         {

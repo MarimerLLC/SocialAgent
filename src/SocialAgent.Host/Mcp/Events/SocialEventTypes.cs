@@ -72,7 +72,9 @@ internal static class SocialEventTypes
             providerId = id.Trim().ToLowerInvariant();
         }
 
-        if (providerId is null or "" or "all")
+        // Only an absent or null providerId, "all" or "*" means every provider. Anything else,
+        // including an empty string, must name one, so a malformed value never widens a subscription.
+        if (providerId is null or "all" or "*")
         {
             return new SocialEventArguments(null);
         }

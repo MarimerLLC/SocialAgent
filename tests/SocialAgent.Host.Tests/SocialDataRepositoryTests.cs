@@ -145,10 +145,22 @@ public class SocialDataRepositoryTests
         await repository.UpsertNotificationsAsync([Notification("old", Day1), Notification("new", Day3)]);
 
         Assert.AreEqual(1, await repository.PurgeOldPostsAsync(Day2));
-        Assert.AreEqual(1, await repository.PurgeOldNotificationsAsync(Day2));
+        // Both rows were stored just now; a stored cutoff past that lets age alone decide.
+        Assert.AreEqual(1, await repository.PurgeOldNotificationsAsync(Day2, storedBefore: DateTimeOffset.UtcNow.AddMinutes(1)));
 
         Assert.AreEqual("new", (await _db.Posts.AsNoTracking().SingleAsync()).PlatformPostId);
         Assert.AreEqual("new", (await _db.Notifications.AsNoTracking().SingleAsync()).PlatformNotificationId);
+    }
+
+    [TestMethod]
+    public async Task PurgeOld_KeepsAnOldPostFoundRecently_ForEventReplay()
+    {
+        var repository = new SocialDataRepository(_db);
+        await repository.UpsertNotificationsAsync([Notification("old-but-new-to-us", Day1)]);
+
+        Assert.AreEqual(0, await repository.PurgeOldNotificationsAsync(Day2), "stored just now, so inside the replay window");
+        Assert.AreEqual(0, await repository.PurgeOldNotificationsAsync(Day2, storedBefore: DateTimeOffset.UtcNow.AddDays(-7)));
+        Assert.AreEqual(1, await repository.PurgeOldNotificationsAsync(Day2, storedBefore: DateTimeOffset.UtcNow.AddMinutes(1)));
     }
 
     [TestMethod]

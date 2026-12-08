@@ -81,9 +81,12 @@ internal static class CallbackAddressGuard
         async (context, ct) =>
         {
             var host = context.DnsEndPoint.Host;
-            var addresses = IPAddress.TryParse(host.Trim('[', ']'), out var literal)
-                ? [literal]
-                : await Dns.GetHostAddressesAsync(host, ct);
+            // A challenge connects only where it was rate limited; anything else resolves now.
+            var addresses = context.InitialRequestMessage.Options.TryGetValue(WebhookSender.PinnedAddressesKey, out var pinned)
+                ? pinned
+                : IPAddress.TryParse(host.Trim('[', ']'), out var literal)
+                    ? [literal]
+                    : await Dns.GetHostAddressesAsync(host, ct);
             var permitted = allowPrivateNetworks ? addresses : [.. addresses.Where(IsGlobal)];
             if (permitted.Length == 0)
             {

@@ -25,6 +25,9 @@ adheres to [Semantic Versioning](https://semver.org/).
 ### Changed
 - Mastodon: a mention whose status replies to one of your own posts is stored as a `reply`, as
   Bluesky and Threads already report them. "Mentions" everywhere still includes replies.
+- Retention: a notification is purged only once it is older than `RetentionDays` and was also
+  stored longer ago than both that and `Mcp:Events:MaxReplayDays`, so an old post found recently
+  stays replayable.
 
 ## [1.6.0] - 2026-11-26
 

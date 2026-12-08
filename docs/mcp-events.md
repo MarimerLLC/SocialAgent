@@ -18,9 +18,10 @@ server does; where the spec leaves a choice, the choice is stated here.
 | `social.mention` | Someone @-mentions you on Mastodon, Bluesky or Threads |
 | `social.reply` | Someone replies to one of your posts |
 
-**Arguments** (both events): `{ "providerId": "mastodon" | "bluesky" | "threads" | "all" }`, or
-omit `arguments` / `providerId` for every provider. Any other key, a non-string, or an unknown
-provider is `-32602` with the valid ids in the message.
+**Arguments** (both events): `{ "providerId": "mastodon" | "bluesky" | "threads" | "all" | "*" }`,
+or omit `arguments` / `providerId` (or pass `null`) for every provider. Any other key, a
+non-string, an empty or blank string, or an unknown provider is `-32602` with the valid ids in the
+message.
 
 Events appear only after SocialAgent's polling loop stores the mention or reply, so latency is up
 to `SocialAgent:PollingIntervalMinutes` (default 5). What a provider's **first** poll stores (the
@@ -175,7 +176,7 @@ and:
 
 | Header | Value |
 |---|---|
-| `webhook-id` | `msg_<32 hex>`: unique per event delivery, the **same on every retry** of it |
+| `webhook-id` | `msg_<32 hex>`: unique per event, the **same on every retry** of it, including retries after a suspension |
 | `webhook-timestamp` | Unix seconds, new on each attempt |
 | `webhook-signature` | `v1,<base64 HMAC-SHA256>`; during secret rotation two, space-separated |
 | `X-MCP-Subscription-Id` | The subscription `id` |
@@ -189,13 +190,18 @@ Webhooks library does this.
   Each attempt times out after 5 seconds, so acknowledge first and process afterwards.
 - **410 or 413:** "not this one". That event is skipped without retries; the subscription carries
   on.
-- **Endpoint unreachable** (every attempt a connection failure, timeout, TLS error or 5xx): the
-  event is **held, not skipped**, and the subscription is suspended. It resumes from that event
+- **Endpoint unreachable or busy** (no attempt acknowledged, and not every attempt a refusing
+  4xx: connection failures, timeouts, TLS errors, 5xx, **408** and **429** all count as "later"):
+  the event is **held, not skipped**, and the subscription is suspended. It resumes from that event
   on the next refresh (whose `deliveryStatus.active` is `false`), or when a probe every 15 minutes
   (`Webhooks:SuspendedProbeMinutes`) gets through. A gateway outage loses nothing, as long as the
   client refreshes before `refreshBefore`.
-- **Endpoint answering 4xx** on every attempt: it is reachable and refusing, so the event is
-  skipped and `lastError: "http_4xx"` / `failedSince` report it.
+  Retention never purges a notification stored within the replay window, however old the post,
+  so a held or replayed event is still there.
+- **Endpoint answering 4xx** (other than 408/429) on **every** attempt: it is reachable and
+  refusing, so the event is skipped and `lastError: "http_4xx"` / `failedSince` report it.
+- **Expiry:** nothing is POSTed after `refreshBefore` passes, retries included; a pending event
+  waits for the next subscribe, which replays it from the cursor.
 - **Redirects** are not followed and are reported as `http_4xx` (the spec's categories have no
   redirect); SocialAgent's log names the status.
 - **Order and duplicates:** one subscription's events are delivered one at a time, in stored

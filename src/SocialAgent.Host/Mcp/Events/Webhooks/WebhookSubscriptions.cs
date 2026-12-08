@@ -39,6 +39,7 @@ internal sealed class WebhookSubscription
     private string? _lastError;
     private DateTimeOffset? _failedSince;
     private int _stopped;
+    private (string NotificationId, string WebhookId)? _pending;
 
     public WebhookSubscription(string id, WebhookRequest request, NotificationPosition position, DateTimeOffset expiresAt)
     {
@@ -132,10 +133,36 @@ internal sealed class WebhookSubscription
         }
     }
 
+    /// <summary>
+    /// The webhook-id for <paramref name="notificationId"/>: the pending one if this event is
+    /// already in flight (retries, suspension), else a new one.
+    /// </summary>
+    public string WebhookIdFor(string notificationId)
+    {
+        lock (_lock)
+        {
+            if (_pending is not { } pending || pending.NotificationId != notificationId)
+            {
+                _pending = pending = (notificationId, WebhookSignature.NewMessageId());
+            }
+            return pending.WebhookId;
+        }
+    }
+
+    /// <summary>The pending event is done with (skipped); its webhook-id won't be used again.</summary>
+    public void Settled()
+    {
+        lock (_lock)
+        {
+            _pending = null;
+        }
+    }
+
     public void Delivered(DateTimeOffset at)
     {
         lock (_lock)
         {
+            _pending = null;
             _lastDeliveryAt = at;
             _lastError = null;
             _failedSince = null;
@@ -199,11 +226,17 @@ internal enum DeliveryOutcome
 {
     Delivered,
 
-    /// <summary>The endpoint answered and refused it (410, 413, or 4xx on every attempt): move past it.</summary>
+    /// <summary>The endpoint answered and refused it (410, 413, or a non-transient 4xx on every attempt): move past it.</summary>
     Skipped,
 
-    /// <summary>The endpoint couldn't be reached on any attempt: hold the event and suspend.</summary>
+    /// <summary>
+    /// Not refused on every attempt, and never acknowledged (unreachable, 5xx, timeouts, 408 or
+    /// 429): hold the event and suspend.
+    /// </summary>
     Unreachable,
+
+    /// <summary>The grant ran out first: hold the event; the worker removes the subscription.</summary>
+    Expired,
 }
 
 /// <summary>
@@ -278,11 +311,20 @@ internal sealed class WebhookSubscriptions(
     {
         var id = IdFor(request.Principal, request.Url, request.Type, request.Arguments);
 
-        if (TryRefresh(id, request) is { } refreshed)
+        WebhookSubscription? expired;
+        lock (_sync)
         {
-            return refreshed;
+            if (RefreshLocked(id, request, out expired) is { } refreshed)
+            {
+                return refreshed;
+            }
         }
-        CheckLimit(request.Principal);
+        // Stopped outside the lock: cancelling can run the old worker's continuations inline.
+        expired?.Stop();
+        lock (_sync)
+        {
+            CheckLimit(request.Principal);
+        }
 
         // Slow work (the challenge, a database read) runs without any shared lock held, so one
         // slow endpoint doesn't hold up anyone else's subscribe.
@@ -293,16 +335,17 @@ internal sealed class WebhookSubscriptions(
         WebhookSubscription subscription;
         lock (_sync)
         {
-            if (_subscriptions.ContainsKey(id))
+            if (RefreshLocked(id, request, out expired) is { } refreshed)
             {
                 // A concurrent subscribe for the same key won; this one is a refresh of it.
-                return TryRefresh(id, request)!;
+                return refreshed;
             }
             CheckLimit(request.Principal);
             subscription = new WebhookSubscription(id, request, position, time.GetUtcNow() + request.Ttl);
             _subscriptions[id] = subscription;
             subscription.Worker = Task.Run(() => RunAsync(subscription), CancellationToken.None);
         }
+        expired?.Stop();
         logger.LogInformation("Webhook subscription {Id} for {Event} to {Host} created", id, request.Type.Name, request.Url.Host);
         return Result(id, subscription.Snapshot(), truncated, status: null);
     }
@@ -324,13 +367,28 @@ internal sealed class WebhookSubscriptions(
         return Task.CompletedTask;
     }
 
-    private JsonObject? TryRefresh(string id, WebhookRequest request)
+    /// <summary>
+    /// Refreshes the live subscription for <paramref name="id"/>, or returns null if there is none.
+    /// An expired one is removed here, so the caller creates a fresh one (replaying from its
+    /// cursor) instead of extending one whose worker has stopped. Call under <see cref="_sync"/>,
+    /// which <see cref="Expire"/> also holds, so the two can't interleave.
+    /// </summary>
+    /// <param name="expired">An expired subscription this removed; the caller stops it after leaving the lock.</param>
+    private JsonObject? RefreshLocked(string id, WebhookRequest request, out WebhookSubscription? expired)
     {
+        expired = null;
         if (!_subscriptions.TryGetValue(id, out var live))
         {
             return null;
         }
         var now = time.GetUtcNow();
+        if (now >= live.ExpiresAt)
+        {
+            _subscriptions.TryRemove(new KeyValuePair<string, WebhookSubscription>(id, live));
+            expired = live;
+            logger.LogInformation("Webhook subscription {Id} expired", id);
+            return null;
+        }
         // The cursor is ignored while the subscription is live.
         var before = live.Refresh(request.Secret, now + request.Ttl, now.AddMinutes(_options.SecretRotationGraceMinutes));
         if (!before.Active)
@@ -448,7 +506,7 @@ internal sealed class WebhookSubscriptions(
             }
         }
 
-        var failure = await sender.VerifyAsync(request.Url, id, request.Secret, ct);
+        var failure = await sender.VerifyAsync(request.Url, id, request.Secret, addresses, ct);
         if (failure is not null)
         {
             logger.LogWarning("Webhook verification for {Host} failed: {Reason}", host, failure);
@@ -522,6 +580,11 @@ internal sealed class WebhookSubscriptions(
                     foreach (var e in page.Events)
                     {
                         var outcome = await DeliverAsync(subscription, e, ct);
+                        if (outcome == DeliveryOutcome.Expired)
+                        {
+                            held = true;
+                            break;
+                        }
                         if (outcome == DeliveryOutcome.Unreachable)
                         {
                             subscription.Suspend();
@@ -585,18 +648,34 @@ internal sealed class WebhookSubscriptions(
     /// <summary>One event, retried with backoff, until acknowledged, refused, or found unreachable.</summary>
     private async Task<DeliveryOutcome> DeliverAsync(WebhookSubscription subscription, SocialEvent e, CancellationToken ct)
     {
-        // The same webhook-id on every retry, so the receiver can drop duplicates.
-        var webhookId = WebhookSignature.NewMessageId();
+        // The same webhook-id on every attempt, including after a suspension, so the receiver can
+        // drop a duplicate whose acknowledgement was lost.
+        var webhookId = subscription.WebhookIdFor(e.Notification.Id);
         var body = Encoding.UTF8.GetBytes(e.ToOccurrence(EventCursor.Encode(e.Position)).ToJsonString());
         var delays = new[] { 0d }.Concat(_options.EffectiveRetryDelaysSeconds).ToArray();
-        var reached = false;
+        var allRejected = true;
 
         for (var attempt = 0; attempt < delays.Length; attempt++)
         {
-            if (delays[attempt] > 0)
+            // Never POST past the grant: wait for the retry, but stop at the expiry (a refresh
+            // during the wait moves it).
+            var due = time.GetUtcNow().AddSeconds(delays[attempt]);
+            while (true)
             {
-                await Task.Delay(TimeSpan.FromSeconds(delays[attempt]), time, ct);
+                var now = time.GetUtcNow();
+                if (now >= subscription.ExpiresAt)
+                {
+                    return DeliveryOutcome.Expired;
+                }
+                if (now >= due)
+                {
+                    break;
+                }
+                var untilDue = due - now;
+                var untilExpiry = subscription.ExpiresAt - now;
+                await Task.Delay(untilDue < untilExpiry ? untilDue : untilExpiry, time, ct);
             }
+
             var result = await sender.PostAsync(subscription.Url, subscription.Id, webhookId, body,
                 subscription.SigningKeys(time.GetUtcNow()), ct);
             if (result.Success)
@@ -610,15 +689,18 @@ internal sealed class WebhookSubscriptions(
                 // 410 and 413: the receiver doesn't want this one; the subscription carries on.
                 logger.LogInformation("Webhook subscription {Id}: event {EventId} refused ({Reason}), not retried",
                     subscription.Id, e.Notification.Id, result.Category);
+                subscription.Settled();
                 return DeliveryOutcome.Skipped;
             }
-            reached |= result.Category == "http_4xx";
+            allRejected &= result.Rejected;
         }
 
-        if (reached)
+        if (allRejected)
         {
+            // Reachable, and refusing it every time: holding it would block everything after it.
             logger.LogWarning("Webhook subscription {Id} gave up on event {EventId}: {Reason}",
                 subscription.Id, e.Notification.Id, subscription.Snapshot().LastError);
+            subscription.Settled();
             return DeliveryOutcome.Skipped;
         }
         return DeliveryOutcome.Unreachable;

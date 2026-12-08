@@ -347,10 +347,13 @@ public class SocialDataRepository(SocialAgentDbContext db) : ISocialDataReposito
             .ExecuteDeleteAsync(ct);
     }
 
-    public async Task<int> PurgeOldNotificationsAsync(DateTimeOffset olderThan, CancellationToken ct = default)
+    public async Task<int> PurgeOldNotificationsAsync(DateTimeOffset olderThan, CancellationToken ct = default, DateTimeOffset? storedBefore = null)
     {
+        // Old by the platform's clock and also stored long ago: a months-old post found today is
+        // still a recent event, and event cursors may need to replay it.
+        var stored = storedBefore ?? olderThan;
         return await db.Notifications
-            .Where(n => n.CreatedAt < olderThan)
+            .Where(n => n.CreatedAt < olderThan && n.StoredAt < stored)
             .ExecuteDeleteAsync(ct);
     }
 }

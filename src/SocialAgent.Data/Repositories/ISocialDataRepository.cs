@@ -116,5 +116,10 @@ public interface ISocialDataRepository
 
     // Retention
     Task<int> PurgeOldPostsAsync(DateTimeOffset olderThan, CancellationToken ct = default);
-    Task<int> PurgeOldNotificationsAsync(DateTimeOffset olderThan, CancellationToken ct = default);
+    /// <summary>
+    /// Deletes notifications made before <paramref name="olderThan"/> and also stored before
+    /// <paramref name="storedBefore"/> (default: <paramref name="olderThan"/>), so rows inside the
+    /// MCP event replay window survive however old the post itself is.
+    /// </summary>
+    Task<int> PurgeOldNotificationsAsync(DateTimeOffset olderThan, CancellationToken ct = default, DateTimeOffset? storedBefore = null);
 }
