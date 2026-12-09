@@ -6,6 +6,7 @@ using System.Threading.Channels;
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
+using Serilog.Events;
 using SocialAgent.Host.Mcp.Events.Webhooks;
 
 namespace SocialAgent.Host.Tests.Mcp.Events;
@@ -543,6 +544,41 @@ public sealed class McpEventsTests
 
         Assert.AreEqual(-32025, (int)third.ErrorCode);
         Assert.HasCount(2, receiver.Verifications);
+    }
+
+    [TestMethod]
+    public async Task A_client_hanging_up_on_a_stream_is_neither_a_warning_nor_an_error()
+    {
+        await using var client = await _app.ConnectAsync();
+        var active = new TaskCompletionSource();
+        await using var _ = client.RegisterNotificationHandler("notifications/events/active", (_, _) =>
+        {
+            active.TrySetResult();
+            return ValueTask.CompletedTask;
+        });
+        using var hangUp = new CancellationTokenSource();
+        var stream = client.SendRequestAsync(new JsonRpcRequest
+        {
+            Method = "events/stream",
+            Params = new JsonObject { ["name"] = Mention, ["cursor"] = null },
+            Context = new JsonRpcMessageContext { RoutingName = Mention },
+        }, hangUp.Token);
+        await active.Task.WaitAsync(Patience);
+        var before = _app.Logs.Requests("/mcp").Count;
+
+        // How every stream ends that the server doesn't end: RockBot reconnecting, or stopping.
+        await hangUp.CancelAsync();
+        try { await stream; } catch (OperationCanceledException) { }
+
+        // The stream's own request line; a notifications/cancelled the client sends is a 202.
+        var streamRequest = await _app.Logs.WaitForAsync(
+            all => _app.Logs.Requests("/mcp").Skip(before).FirstOrDefault(e => LogCapture.Scalar(e, "StatusCode") != "202"),
+            Patience);
+        Assert.AreEqual(LogEventLevel.Information, streamRequest.Level,
+            $"{streamRequest.RenderMessage()}: {streamRequest.Exception?.GetType().Name}");
+        Assert.AreEqual("200", LogCapture.Scalar(streamRequest, "StatusCode"), "the stream had already answered 200");
+        var noise = _app.Logs.Events.Where(e => e.Level >= LogEventLevel.Warning && e.Exception is OperationCanceledException).ToList();
+        Assert.IsEmpty(noise, string.Join("\n", noise.Select(e => e.RenderMessage())));
     }
 
     [TestMethod]
