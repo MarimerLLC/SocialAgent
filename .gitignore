@@ -71,3 +71,5 @@ desktop.ini
 
 # Local Claude Code plan files
 .claude/plans/
+.squad/.cache/
+.squad/backend/
