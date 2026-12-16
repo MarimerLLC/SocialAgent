@@ -23,6 +23,13 @@ public class SocialAgentDbContext(DbContextOptions<SocialAgentDbContext> options
             configurationBuilder.Properties<DateTimeOffset>().HaveConversion<UtcTicksDateTimeOffsetConverter>();
             configurationBuilder.Properties<DateTimeOffset?>().HaveConversion<UtcTicksDateTimeOffsetConverter>();
         }
+        // Npgsql writes only offset-zero values to timestamptz and throws on any other, failing the
+        // whole batch. Providers should hand over UTC, but one that doesn't must not stop storage.
+        else if (Database.IsNpgsql())
+        {
+            configurationBuilder.Properties<DateTimeOffset>().HaveConversion<UtcDateTimeOffsetConverter>();
+            configurationBuilder.Properties<DateTimeOffset?>().HaveConversion<UtcDateTimeOffsetConverter>();
+        }
     }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)

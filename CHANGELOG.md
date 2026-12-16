@@ -4,6 +4,18 @@ All notable changes to SocialAgent are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.7.2] - 2026-12-16
+
+### Fixed
+- Bluesky notifications stopped being stored. A reply whose record `createdAt` carried a non-UTC
+  offset (`+01:00`, as written by the replier's client) made PostgreSQL reject the whole batch, and
+  because the poll state only advances after a successful save, every later poll fetched the same
+  batch and failed again. Replies, mentions, likes and follows on Bluesky were all missing from
+  then on, while post engagement counts kept updating. The Bluesky provider now converts these
+  timestamps to UTC, and on PostgreSQL every `DateTimeOffset` is written at offset zero, so no
+  provider's timestamp can stop storage again. The first poll after upgrading picks up everything
+  missed since the last successful one.
+
 ## [1.7.1] - 2026-12-08
 
 ### Fixed

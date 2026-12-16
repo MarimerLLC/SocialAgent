@@ -407,7 +407,8 @@ public class BlueskyProvider(
             AuthorHandle = post.Author?.Handle ?? "unknown",
             Content = post.Record?.Text ?? string.Empty,
             // indexedAt is when the relay saw the post; the record carries when it was authored.
-            CreatedAt = post.Record?.CreatedAt ?? post.IndexedAt,
+            // The record's offset is whatever the author's client wrote, so normalise to UTC.
+            CreatedAt = (post.Record?.CreatedAt ?? post.IndexedAt).ToUniversalTime(),
             Url = BuildPostUrl(post),
             LikeCount = post.LikeCount,
             RepostCount = post.RepostCount,
@@ -440,7 +441,9 @@ public class BlueskyProvider(
             PlatformNotificationId = notification.Uri,
             Type = MapNotificationType(notification.Reason),
             FromHandle = notification.Author?.Handle ?? "unknown",
-            CreatedAt = notification.Record?.CreatedAt ?? notification.IndexedAt,
+            // Other people's clients write createdAt in their own offset (one at +01:00 stopped
+            // every Bluesky notification from being stored, since Npgsql writes only UTC).
+            CreatedAt = (notification.Record?.CreatedAt ?? notification.IndexedAt).ToUniversalTime(),
             Content = notification.Record?.Text,
             Url = BuildNotificationUrl(notification),
             IsRead = notification.IsRead

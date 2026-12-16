@@ -138,6 +138,32 @@ public abstract class NotificationEventStoreTests
     }
 
     [TestMethod]
+    public async Task A_timestamp_in_another_offset_is_stored_as_the_same_instant()
+    {
+        // Npgsql refuses a non-zero offset for timestamptz and fails the whole batch; a provider
+        // passing one through (a Bluesky reply stamped +01:00) stopped all its notifications.
+        var authored = new DateTimeOffset(2026, 12, 15, 10, 0, 0, TimeSpan.FromHours(1));
+        var reply = Notification("offset");
+        reply.CreatedAt = authored;
+        await StoreAsync(reply, Notification("utc"));
+
+        await using (var db = CreateContext())
+        {
+            await new SocialDataRepository(db).UpsertPostsAsync([new SocialPost
+            {
+                Id = "bluesky:post", ProviderId = "bluesky", PlatformPostId = "post", AuthorHandle = "alice",
+                Content = "hi", CreatedAt = authored, IsOwnPost = false,
+            }]);
+        }
+
+        await using var read = CreateContext();
+        var stored = await read.Notifications.AsNoTracking().SingleAsync(n => n.Id == "bluesky:offset");
+        Assert.AreEqual(authored, stored.CreatedAt, "the same instant");
+        Assert.AreEqual(TimeSpan.Zero, stored.CreatedAt.Offset);
+        Assert.AreEqual(authored, (await read.Posts.AsNoTracking().SingleAsync()).CreatedAt);
+    }
+
+    [TestMethod]
     public async Task Upgrading_keeps_existing_rows_as_backfill_stored_at_their_creation_time()
     {
         await ResetAsync();
