@@ -212,6 +212,29 @@ public class BlueskyProviderTests
     }
 
     [TestMethod]
+    public async Task GetNotifications_NormalisesTheAuthorsOffsetToUtc()
+    {
+        // A record's createdAt is whatever the replier's client wrote. One at +01:00 stopped every
+        // Bluesky notification from being stored in production, since Npgsql writes only UTC.
+        const string notificationsJson = """
+            {"notifications":[
+              {"uri":"at://did:plc:alice/app.bsky.feed.post/3abc","cid":"c1","reason":"reply","isRead":false,
+               "indexedAt":"2026-12-15T09:00:01Z","author":{"did":"did:plc:alice","handle":"alice.bsky.social"},
+               "record":{"text":"nice post","createdAt":"2026-12-15T10:00:00+01:00"}}
+            ]}
+            """;
+        var handler = StubHttpMessageHandler.Sequence(
+            () => StubHttpMessageHandler.Json(HttpStatusCode.OK, SessionJson),
+            () => StubHttpMessageHandler.Json(HttpStatusCode.OK, notificationsJson));
+        var provider = CreateProvider(handler);
+
+        var notification = (await provider.GetNotificationsAsync()).Single();
+
+        Assert.AreEqual(TimeSpan.Zero, notification.CreatedAt.Offset);
+        Assert.AreEqual(new DateTimeOffset(2026, 12, 15, 9, 0, 0, TimeSpan.Zero), notification.CreatedAt);
+    }
+
+    [TestMethod]
     public async Task GetRecentPosts_ExcludesReposts()
     {
         // getAuthorFeed mixes in the account's reposts, which carry the original author and their
